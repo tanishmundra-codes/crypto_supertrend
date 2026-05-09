@@ -1,0 +1,46 @@
+name: Supertrend scan
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: supertrend-scan
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 9
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - run: pip install -r requirements.txt
+
+      - name: Restore signal-dedup cache
+        uses: actions/cache@v4
+        with:
+          path: logs/seen.json
+          key: seen-${{ github.run_id }}
+          restore-keys: |
+            seen-
+
+      - name: Run wide scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          mkdir -p logs
+          PAIRS=$(python -c "
+          import ccxt
+          ex = ccxt.binanceusdm({'enableRateLimit': True}); ex.load_markets()
+          syms = [s for s, m in ex.markets.items() if m.get('swap') and m.get('quote') == 'USDT' and m.get('active')]
+          print(' '.join(syms))
+          ")
+          python main.py --pairs $PAIRS --alert

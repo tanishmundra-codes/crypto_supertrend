@@ -1,0 +1,78 @@
+//@version=5
+// Faithful TradingView port of the Python system in ~/crypto_supertrend.
+// Apply on a 15m chart. HTF defaults to 1h.
+
+strategy("Supertrend MTF + EMA/RSI/Vol", overlay=true, initial_capital=100, default_qty_type=strategy.percent_of_equity, default_qty_value=100, pyramiding=0, commission_type=strategy.commission.percent, commission_value=0.04, slippage=2, process_orders_on_close=true)
+
+// ---------- inputs ----------
+stPeriod   = input.int(10,    "ST ATR period")
+stMult     = input.float(3.0, "ST multiplier", step=0.1)
+emaLen     = input.int(200,   "EMA length")
+rsiLen     = input.int(14,    "RSI length")
+rsiLongLo  = input.int(45,    "Long RSI lower")
+rsiLongHi  = input.int(75,    "Long RSI upper")
+rsiShortLo = input.int(25,    "Short RSI lower")
+rsiShortHi = input.int(55,    "Short RSI upper")
+volLen     = input.int(20,    "Volume SMA length")
+volMult    = input.float(1.2, "Volume multiple", step=0.05)
+htfRes     = input.timeframe("60", "Higher timeframe")
+rrTarget   = input.float(2.0, "Risk:Reward target", step=0.1)
+stopBufATR = input.float(0.25,"Stop buffer (ATR x)", step=0.05)
+riskPct    = input.float(1.5, "Risk per trade (%)", step=0.1) / 100.0
+
+// ---------- LTF supertrend ----------
+[stLine, stDir] = ta.supertrend(stMult, stPeriod)
+// Pine convention: ta.supertrend returns dir = -1 when in uptrend, +1 in downtrend.
+dirUp    = stDir == -1
+dirNow   = dirUp     ? 1 : -1
+dirPrev  = dirUp[1]  ? 1 : -1
+flipUp   = dirNow ==  1 and dirPrev == -1
+flipDown = dirNow == -1 and dirPrev ==  1
+
+ema200 = ta.ema(close, emaLen)
+rsiVal = ta.rsi(close, rsiLen)
+volSma = ta.sma(volume, volLen)
+atrVal = ta.atr(stPeriod)
+
+// ---------- HTF supertrend direction ----------
+// Wrap in a function so we can destructure the tuple return of ta.supertrend
+// inside the request.security() expression.
+f_htf_dir() =>
+    [_l, _d] = ta.supertrend(stMult, stPeriod)
+    _d
+htfStDir = request.security(syminfo.tickerid, htfRes, f_htf_dir(), lookahead=barmerge.lookahead_off)
+htfDirUp = htfStDir == -1
+
+// ---------- entry conditions ----------
+longCond  = htfDirUp      and flipUp   and close > ema200 and rsiVal >= rsiLongLo  and rsiVal <= rsiLongHi  and volume > volMult * volSma
+shortCond = (not htfDirUp) and flipDown and close < ema200 and rsiVal >= rsiShortLo and rsiVal <= rsiShortHi and volume > volMult * volSma
+
+// ---------- stops / targets ----------
+longStop  = stLine - stopBufATR * atrVal
+longRisk  = close - longStop
+longTP    = close + rrTarget * longRisk
+
+shortStop = stLine + stopBufATR * atrVal
+shortRisk = shortStop - close
+shortTP   = close - rrTarget * shortRisk
+
+// ---------- execution ----------
+if longCond and longRisk > 0 and strategy.position_size == 0
+    qty = (strategy.equity * riskPct) / longRisk
+    strategy.entry("L", strategy.long, qty=qty)
+    strategy.exit("L-x", from_entry="L", stop=longStop, limit=longTP)
+
+if shortCond and shortRisk > 0 and strategy.position_size == 0
+    qty = (strategy.equity * riskPct) / shortRisk
+    strategy.entry("S", strategy.short, qty=qty)
+    strategy.exit("S-x", from_entry="S", stop=shortStop, limit=shortTP)
+
+// ---------- visuals ----------
+plot(stLine, "Supertrend", color=dirUp ? color.new(color.green, 0) : color.new(color.red, 0), linewidth=2)
+plot(ema200, "EMA200", color=color.new(color.orange, 0))
+plotshape(longCond,  "L", style=shape.triangleup,   location=location.belowbar, size=size.small, color=color.new(color.green, 0))
+plotshape(shortCond, "S", style=shape.triangledown, location=location.abovebar, size=size.small, color=color.new(color.red, 0))
+
+// ---------- alerts ----------
+alertcondition(longCond,  "Long signal",  "LONG {{ticker}} @ {{close}}")
+alertcondition(shortCond, "Short signal", "SHORT {{ticker}} @ {{close}}")
